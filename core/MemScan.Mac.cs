@@ -433,6 +433,7 @@ internal sealed partial class MemScan
             yield return $"  {mc.Name}  observations={mc.Seen}";
         yield return "";
         yield return "=== Mac: shortlist manager counts ===";
+        yield return "  Diagnostic revision 4 (one-level reference check)";
         foreach (var line in ShortlistManagerCounts()) yield return line;
         yield return "  End of candidate fields.";
         yield return "";
