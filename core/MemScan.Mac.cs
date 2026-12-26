@@ -189,7 +189,7 @@ internal sealed partial class MemScan
         if (mc == Nothing) return null;
         Interlocked.Increment(ref mc.Seen);
         if (mc.Name == "SHORTLIST_MANAGER")
-            Interlocked.CompareExchange(ref _shortlistManager, (long)p, 0);
+            RecordShortlistCandidate(p, vt);
         if (mc.Pending)
             lock (mc) if (mc.Pending) Calibrate(mc, p, f);
         return mc.Cls;
@@ -328,24 +328,47 @@ internal sealed partial class MemScan
     }
 
     /// <summary>Herkende klassen met hun layout en de uitkomst van de zelfmeting.</summary>
-    private long _shortlistManager;
+    private readonly List<string[]> _shortlistSamples = new();
+
+    private void RecordShortlistCandidate(ulong address, ulong expectedVtable)
+    {
+        lock (_shortlistSamples)
+        {
+            if (_shortlistSamples.Count >= 16) return;
+            var fields = new byte[128];
+            try
+            {
+                if (!ReadBlock(address, fields, fields.Length))
+                    _shortlistSamples.Add(new[] { "  Object fields unavailable at discovery." });
+                else if (BitConverter.ToUInt64(fields, 0) != expectedVtable)
+                    _shortlistSamples.Add(new[] { "  Object header changed before sampling." });
+                else
+                    _shortlistSamples.Add(DescribeShortlistFields(fields)
+                        .DefaultIfEmpty("  No candidate counts in sampled fields.").ToArray());
+            }
+            finally
+            {
+                Array.Clear(fields);
+            }
+        }
+    }
 
     // Compare field counts across two user-controlled scans. Emit offsets and small
     // counts only. Layouts are hypotheses until a change in the game confirms them.
     private IEnumerable<string> ShortlistManagerCounts()
     {
-        ulong manager = (ulong)_shortlistManager;
-        if (manager == 0 || ClassNameOfObject(manager) != "SHORTLIST_MANAGER")
+        string[][] samples;
+        lock (_shortlistSamples) samples = _shortlistSamples.ToArray();
+        if (samples.Length == 0) yield return "  No manager observations.";
+        for (int i = 0; i < samples.Length; i++)
         {
-            yield return "  No current manager candidate.";
-            yield break;
+            yield return $"  Discovery sample {i + 1} (maximum 16 per scan)";
+            foreach (string line in samples[i]) yield return line;
         }
-        byte[] fields = new byte[128];
-        if (!ReadBlock(manager, fields, fields.Length))
-        {
-            yield return "  Manager fields unavailable.";
-            yield break;
-        }
+    }
+
+    private IEnumerable<string> DescribeShortlistFields(byte[] fields)
+    {
         for (int offset = 8; offset <= fields.Length - 4; offset += 4)
         {
             uint count = BitConverter.ToUInt32(fields, offset);
