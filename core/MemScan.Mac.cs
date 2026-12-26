@@ -340,6 +340,17 @@ internal sealed partial class MemScan
             yield return $"  {mc.Name,-34} {mc.Seen,8:N0}×  {layout}" + (mc.Calibration != null ? $"  · meting: {mc.Calibration}" : "");
         }
         yield return "";
+        yield return "=== Mac: shortlist discovery (observed class names) ===";
+        var candidates = all.Where(mc =>
+            mc.Name.Contains("shortlist", StringComparison.OrdinalIgnoreCase) ||
+            mc.Name.Contains("short_list", StringComparison.OrdinalIgnoreCase) ||
+            mc.Name.Contains("scout", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(mc => mc.Name, StringComparer.Ordinal).ToList();
+        if (candidates.Count == 0)
+            yield return "  No matching class names observed in this scan.";
+        foreach (var mc in candidates)
+            yield return $"  {mc.Name}  observations={mc.Seen}";
+        yield return "";
     }
 
     private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
