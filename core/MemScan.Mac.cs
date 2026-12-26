@@ -188,6 +188,8 @@ internal sealed partial class MemScan
         if (!_byVt.TryGetValue(key, out var mc)) mc = _byVt.GetOrAdd(key, Resolve(vt));
         if (mc == Nothing) return null;
         Interlocked.Increment(ref mc.Seen);
+        if (mc.Name == "SHORTLIST_MANAGER")
+            Interlocked.CompareExchange(ref _shortlistManager, (long)p, 0);
         if (mc.Pending)
             lock (mc) if (mc.Pending) Calibrate(mc, p, f);
         return mc.Cls;
@@ -326,6 +328,41 @@ internal sealed partial class MemScan
     }
 
     /// <summary>Herkende klassen met hun layout en de uitkomst van de zelfmeting.</summary>
+    private long _shortlistManager;
+
+    // Compare field counts across two user-controlled scans. Emit offsets and small
+    // counts only. Layouts are hypotheses until a change in the game confirms them.
+    private IEnumerable<string> ShortlistManagerCounts()
+    {
+        ulong manager = (ulong)_shortlistManager;
+        if (manager == 0 || ClassNameOfObject(manager) != "SHORTLIST_MANAGER")
+        {
+            yield return "  No current manager candidate.";
+            yield break;
+        }
+        byte[] fields = new byte[128];
+        if (!ReadBlock(manager, fields, fields.Length))
+        {
+            yield return "  Manager fields unavailable.";
+            yield break;
+        }
+        for (int offset = 8; offset <= fields.Length - 4; offset += 4)
+        {
+            uint count = BitConverter.ToUInt32(fields, offset);
+            if (count > 0 && count <= 64)
+                yield return $"  manager+0x{offset:X}: integer={count}";
+        }
+        for (int offset = 8; offset <= fields.Length - 16; offset += 8)
+        {
+            ulong begin = BitConverter.ToUInt64(fields, offset);
+            ulong end = BitConverter.ToUInt64(fields, offset + 8);
+            if (begin < 4096 || begin % 8 != 0 || end <= begin ||
+                end - begin > 64 * 8 || (end - begin) % 8 != 0 || Ptr(begin) == 0)
+                continue;
+            yield return $"  manager+0x{offset:X}: possible pointer entries={(end - begin) / 8}";
+        }
+    }
+
     public IEnumerable<string> ClassReport()
     {
         List<MacClass> all;
@@ -350,6 +387,10 @@ internal sealed partial class MemScan
             yield return "  No matching class names observed in this scan.";
         foreach (var mc in candidates)
             yield return $"  {mc.Name}  observations={mc.Seen}";
+        yield return "";
+        yield return "=== Mac: shortlist manager counts ===";
+        foreach (var line in ShortlistManagerCounts()) yield return line;
+        yield return "  End of candidate fields.";
         yield return "";
     }
 
