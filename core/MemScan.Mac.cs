@@ -188,6 +188,8 @@ internal sealed partial class MemScan
         if (!_byVt.TryGetValue(key, out var mc)) mc = _byVt.GetOrAdd(key, Resolve(vt));
         if (mc == Nothing) return null;
         Interlocked.Increment(ref mc.Seen);
+        if (mc.Name == "SHORTLIST_MANAGER")
+            RecordShortlistCandidate(p, vt);
         if (mc.Pending)
             lock (mc) if (mc.Pending) Calibrate(mc, p, f);
         return mc.Cls;
@@ -326,6 +328,85 @@ internal sealed partial class MemScan
     }
 
     /// <summary>Herkende klassen met hun layout en de uitkomst van de zelfmeting.</summary>
+    private readonly List<string[]> _shortlistSamples = new();
+
+    private void RecordShortlistCandidate(ulong address, ulong expectedVtable)
+    {
+        lock (_shortlistSamples)
+        {
+            if (_shortlistSamples.Count >= 16) return;
+            var fields = new byte[128];
+            try
+            {
+                if (!ReadBlock(address, fields, fields.Length))
+                    _shortlistSamples.Add(new[] { "  Object fields unavailable at discovery." });
+                else if (BitConverter.ToUInt64(fields, 0) != expectedVtable)
+                    _shortlistSamples.Add(new[] { "  Object header changed before sampling." });
+                else
+                    _shortlistSamples.Add(DescribeShortlistFields(fields)
+                        .DefaultIfEmpty("  No candidate counts in sampled fields.").ToArray());
+            }
+            finally
+            {
+                Array.Clear(fields);
+            }
+        }
+    }
+
+    // Compare field counts across two user-controlled scans. Emit offsets and small
+    // counts only. Layouts are hypotheses until a change in the game confirms them.
+    private IEnumerable<string> ShortlistManagerCounts()
+    {
+        string[][] samples;
+        lock (_shortlistSamples) samples = _shortlistSamples.ToArray();
+        if (samples.Length == 0) yield return "  No manager observations.";
+        for (int i = 0; i < samples.Length; i++)
+        {
+            yield return $"  Discovery sample {i + 1} (maximum 16 per scan)";
+            foreach (string line in samples[i]) yield return line;
+        }
+    }
+
+    private IEnumerable<string> DescribeShortlistFields(byte[] fields)
+    {
+        foreach (var line in DescribeCounts(fields, "manager", 8)) yield return line;
+        var child = new byte[128];
+        try
+        {
+            for (int offset = 8; offset <= fields.Length - 8; offset += 8)
+            {
+                ulong address = BitConverter.ToUInt64(fields, offset);
+                if (address < 4096 || address % 8 != 0 ||
+                    !ScanRegions.Any(r => address >= r.start && r.size >= (ulong)child.Length &&
+                        address - r.start <= r.size - (ulong)child.Length) ||
+                    !ReadBlock(address, child, child.Length)) continue;
+                string path = $"[manager+0x{offset:X}]";
+                yield return $"  {path}: readable referenced block";
+                foreach (var line in DescribeCounts(child, path, 0)) yield return line;
+            }
+        }
+        finally { Array.Clear(child); }
+    }
+
+    private IEnumerable<string> DescribeCounts(byte[] fields, string path, int start)
+    {
+        for (int offset = start; offset <= fields.Length - 4; offset += 4)
+        {
+            uint count = BitConverter.ToUInt32(fields, offset);
+            if (count > 0 && count <= 64)
+                yield return $"  {path}+0x{offset:X}: integer={count}";
+        }
+        for (int offset = start; offset <= fields.Length - 16; offset += 8)
+        {
+            ulong begin = BitConverter.ToUInt64(fields, offset);
+            ulong end = BitConverter.ToUInt64(fields, offset + 8);
+            if (begin < 4096 || begin % 8 != 0 || end <= begin ||
+                end - begin > 64 * 8 || (end - begin) % 8 != 0 || Ptr(begin) == 0)
+                continue;
+            yield return $"  {path}+0x{offset:X}: possible pointer entries={(end - begin) / 8}";
+        }
+    }
+
     public IEnumerable<string> ClassReport()
     {
         List<MacClass> all;
@@ -339,6 +420,22 @@ internal sealed partial class MemScan
                 : $"{c.Kind}: blok {c.BlockOff:+0;-0}, persoon +0x{c.PersonOff:X}, DB +0x{c.DbOff:X}";
             yield return $"  {mc.Name,-34} {mc.Seen,8:N0}×  {layout}" + (mc.Calibration != null ? $"  · meting: {mc.Calibration}" : "");
         }
+        yield return "";
+        yield return "=== Mac: shortlist discovery (observed class names) ===";
+        var candidates = all.Where(mc =>
+            mc.Name.Contains("shortlist", StringComparison.OrdinalIgnoreCase) ||
+            mc.Name.Contains("short_list", StringComparison.OrdinalIgnoreCase) ||
+            mc.Name.Contains("scout", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(mc => mc.Name, StringComparer.Ordinal).ToList();
+        if (candidates.Count == 0)
+            yield return "  No matching class names observed in this scan.";
+        foreach (var mc in candidates)
+            yield return $"  {mc.Name}  observations={mc.Seen}";
+        yield return "";
+        yield return "=== Mac: shortlist manager counts ===";
+        yield return "  Diagnostic revision 4 (one-level reference check)";
+        foreach (var line in ShortlistManagerCounts()) yield return line;
+        yield return "  End of candidate fields.";
         yield return "";
     }
 
