@@ -369,20 +369,41 @@ internal sealed partial class MemScan
 
     private IEnumerable<string> DescribeShortlistFields(byte[] fields)
     {
-        for (int offset = 8; offset <= fields.Length - 4; offset += 4)
+        foreach (var line in DescribeCounts(fields, "manager", 8)) yield return line;
+        var child = new byte[128];
+        try
+        {
+            for (int offset = 8; offset <= fields.Length - 8; offset += 8)
+            {
+                ulong address = BitConverter.ToUInt64(fields, offset);
+                if (address < 4096 || address % 8 != 0 ||
+                    !ScanRegions.Any(r => address >= r.start && r.size >= (ulong)child.Length &&
+                        address - r.start <= r.size - (ulong)child.Length) ||
+                    !ReadBlock(address, child, child.Length)) continue;
+                string path = $"[manager+0x{offset:X}]";
+                yield return $"  {path}: readable referenced block";
+                foreach (var line in DescribeCounts(child, path, 0)) yield return line;
+            }
+        }
+        finally { Array.Clear(child); }
+    }
+
+    private IEnumerable<string> DescribeCounts(byte[] fields, string path, int start)
+    {
+        for (int offset = start; offset <= fields.Length - 4; offset += 4)
         {
             uint count = BitConverter.ToUInt32(fields, offset);
             if (count > 0 && count <= 64)
-                yield return $"  manager+0x{offset:X}: integer={count}";
+                yield return $"  {path}+0x{offset:X}: integer={count}";
         }
-        for (int offset = 8; offset <= fields.Length - 16; offset += 8)
+        for (int offset = start; offset <= fields.Length - 16; offset += 8)
         {
             ulong begin = BitConverter.ToUInt64(fields, offset);
             ulong end = BitConverter.ToUInt64(fields, offset + 8);
             if (begin < 4096 || begin % 8 != 0 || end <= begin ||
                 end - begin > 64 * 8 || (end - begin) % 8 != 0 || Ptr(begin) == 0)
                 continue;
-            yield return $"  manager+0x{offset:X}: possible pointer entries={(end - begin) / 8}";
+            yield return $"  {path}+0x{offset:X}: possible pointer entries={(end - begin) / 8}";
         }
     }
 
